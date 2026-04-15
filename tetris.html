@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>테트리스</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background: #1a1a2e;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      font-family: 'Courier New', monospace;
+      color: #eee;
+    }
+
+    #app {
+      display: flex;
+      gap: 20px;
+      align-items: flex-start;
+    }
+
+    #board-wrap {
+      position: relative;
+    }
+
+    #game-board {
+      border: 2px solid #4a4a8a;
+      background: #0d0d1a;
+      display: block;
+    }
+
+    /* fx canvas sits on top of game-board */
+    #fx-canvas {
+      position: absolute;
+      top: 0; left: 0;
+      pointer-events: none;
+    }
+
+    #side-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      width: 120px;
+    }
+
+    .panel-box {
+      background: #0d0d1a;
+      border: 2px solid #4a4a8a;
+      padding: 12px;
+      border-radius: 4px;
+    }
+
+    .panel-box h3 {
+      color: #8888cc;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      margin-bottom: 8px;
+    }
+
+    .panel-box .value {
+      color: #fff;
+      font-size: 20px;
+      font-weight: bold;
+    }
+
+    #next-canvas {
+      display: block;
+      margin: 0 auto;
+    }
+
+    #overlay {
+      position: fixed;
+      top: 0; left: 0; right: 0; bottom: 0;
+      background: rgba(0,0,0,0.75);
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      z-index: 10;
+    }
+
+    #overlay h2 {
+      font-size: 36px;
+      color: #fff;
+      margin-bottom: 12px;
+      text-shadow: 0 0 20px #8888ff;
+    }
+
+    #overlay p {
+      color: #aaa;
+      margin-bottom: 24px;
+      font-size: 14px;
+    }
+
+    #overlay button {
+      background: #4a4aaa;
+      color: #fff;
+      border: none;
+      padding: 12px 32px;
+      font-size: 16px;
+      font-family: inherit;
+      border-radius: 4px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    #overlay button:hover {
+      background: #6666cc;
+    }
+
+    .controls {
+      font-size: 11px;
+      color: #666;
+      line-height: 1.8;
+    }
+
+    .controls span {
+      color: #8888cc;
+    }
+  </style>
+</head>
+<body>
+<div id="app">
+  <div id="board-wrap">
+    <canvas id="game-board" width="300" height="600"></canvas>
+    <canvas id="fx-canvas"  width="300" height="600"></canvas>
+  </div>
+
+  <div id="side-panel">
+    <div class="panel-box">
+      <h3>점수</h3>
+      <div class="value" id="score">0</div>
+    </div>
+    <div class="panel-box">
+      <h3>레벨</h3>
+      <div class="value" id="level">1</div>
+    </div>
+    <div class="panel-box">
+      <h3>라인</h3>
+      <div class="value" id="lines">0</div>
+    </div>
+    <div class="panel-box">
+      <h3>다음</h3>
+      <canvas id="next-canvas" width="96" height="96"></canvas>
+    </div>
+    <div class="panel-box controls">
+      <span>←→</span> 이동<br>
+      <span>↑</span> 회전<br>
+      <span>↓</span> 빠르게<br>
+      <span>Space</span> 드롭<br>
+      <span>P</span> 일시정지
+    </div>
+  </div>
+</div>
+
+<div id="overlay">
+  <h2>테트리스</h2>
+  <p>키보드로 블록을 조작하세요</p>
+  <button id="start-btn">시작하기</button>
+</div>
+
+<script>
+/* ───────────── constants ───────────── */
+const COLS = 10, ROWS = 20, BLOCK = 30;
+
+const COLORS = [
+  null,
+  '#00cfcf', '#2563eb', '#f97316',
+  '#facc15', '#22c55e', '#a855f7', '#ef4444',
+];
+
+const SHAPES = [
+  null,
+  [[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]],
+  [[2,0,0],[2,2,2],[0,0,0]],
+  [[0,0,3],[3,3,3],[0,0,0]],
+  [[4,4],[4,4]],
+  [[0,5,5],[5,5,0],[0,0,0]],
+  [[0,6,0],[6,6,6],[0,0,0]],
+  [[7,7,0],[0,7,7],[0,0,0]],
+];
+
+/* ───────────── canvas / ctx ───────────── */
+const canvas    = document.getElementById('game-board');
+const ctx       = canvas.getContext('2d');
+const fxCanvas  = document.getElementById('fx-canvas');
+const fxCtx     = fxCanvas.getContext('2d');
+const nextCanvas = document.getElementById('next-canvas');
+const nextCtx   = nextCanvas.getContext('2d');
+
+/* ───────────── audio (Web Audio API) ───────────── */
+let audioCtx;
+function ensureAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+}
+
+function playTone(freq, type, duration, gainVal = 0.3, delay = 0) {
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime + delay;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, t);
+  gain.gain.setValueAtTime(gainVal, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+  osc.start(t);
+  osc.stop(t + duration);
+}
+
+function playNoise(duration, gainVal = 0.15, delay = 0) {
+  if (!audioCtx) return;
+  const t = audioCtx.currentTime + delay;
+  const buf = audioCtx.createBuffer(1, audioCtx.sampleRate * duration, audioCtx.sampleRate);
+  const data = buf.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  const gain = audioCtx.createGain();
+  src.connect(gain); gain.connect(audioCtx.destination);
+  gain.gain.setValueAtTime(gainVal, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t + duration);
+  src.start(t);
+}
+
+const SFX = {
+  move()   { playTone(220, 'square', 0.05, 0.07); },
+  rotate() { playTone(330, 'triangle', 0.08, 0.12); },
+  land()   { playNoise(0.12, 0.18); playTone(110, 'square', 0.1, 0.1); },
+  drop()   { playNoise(0.08, 0.25); playTone(80, 'sawtooth', 0.12, 0.15); },
+  clear(n) {
+    // ascending chime notes, more for more lines
+    const notes = [523, 659, 784, 1047];
+    for (let i = 0; i < n; i++) {
+      playTone(notes[i] || 1047, 'sine', 0.25, 0.35, i * 0.07);
+    }
+    if (n >= 4) { // Tetris!
+      playTone(1568, 'sine', 0.5, 0.5, 0.28);
+    }
+  },
+  gameOver() {
+    [400, 320, 240, 160].forEach((f, i) =>
+      playTone(f, 'sawtooth', 0.3, 0.25, i * 0.18)
+    );
+  },
+};
+
+/* ───────────── particles ───────────── */
+let particles = [];
+
+function spawnParticles(rowIndices, boardSnapshot) {
+  // For each cleared row, spawn particles from each cell
+  rowIndices.forEach(row => {
+    for (let c = 0; c < COLS; c++) {
+      const colorId = boardSnapshot[row][c];
+      const color = COLORS[colorId] || '#fff';
+      const cx = c * BLOCK + BLOCK / 2;
+      const cy = row * BLOCK + BLOCK / 2;
+      const count = 6;
+      for (let i = 0; i < count; i++) {
+        const angle = (Math.PI * 2 / count) * i + Math.random() * 0.5;
+        const speed = 2 + Math.random() * 4;
+        particles.push({
+          x: cx, y: cy,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          size: 3 + Math.random() * 4,
+          color,
+          alpha: 1,
+          decay: 0.03 + Math.random() * 0.03,
+        });
+      }
+    }
+  });
+}
+
+function updateParticles() {
+  particles = particles.filter(p => p.alpha > 0.02);
+  particles.forEach(p => {
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.18; // gravity
+    p.vx *= 0.97;
+    p.alpha -= p.decay;
+    p.size *= 0.97;
+  });
+}
+
+function drawParticles() {
+  fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+  particles.forEach(p => {
+    fxCtx.save();
+    fxCtx.globalAlpha = p.alpha;
+    fxCtx.fillStyle = p.color;
+    fxCtx.shadowColor = p.color;
+    fxCtx.shadowBlur = 6;
+    fxCtx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+    fxCtx.restore();
+  });
+}
+
+/* ───────────── flash effect ───────────── */
+let flashRows = [];   // [{row, alpha}]
+let flashTimer = 0;
+
+function triggerFlash(rowIndices) {
+  flashRows = rowIndices.map(r => ({ row: r, alpha: 1.0 }));
+  flashTimer = 8; // frames
+}
+
+function drawFlash() {
+  if (flashTimer <= 0) return;
+  flashTimer--;
+  flashRows.forEach(f => {
+    f.alpha = flashTimer / 8;
+    fxCtx.save();
+    fxCtx.globalAlpha = f.alpha * 0.85;
+    fxCtx.fillStyle = '#ffffff';
+    fxCtx.fillRect(0, f.row * BLOCK, COLS * BLOCK, BLOCK);
+    fxCtx.restore();
+  });
+}
+
+/* ───────────── score popup ───────────── */
+let scorePopups = [];
+
+function spawnScorePopup(pts, clearedCount) {
+  const label = clearedCount === 4 ? `TETRIS! +${pts}` : `+${pts}`;
+  const color = clearedCount >= 4 ? '#facc15' : clearedCount >= 3 ? '#a855f7' : '#fff';
+  scorePopups.push({ label, color, x: COLS * BLOCK / 2, y: 200, vy: -1.5, alpha: 1 });
+}
+
+function updateScorePopups() {
+  scorePopups = scorePopups.filter(p => p.alpha > 0.02);
+  scorePopups.forEach(p => { p.y += p.vy; p.alpha -= 0.018; });
+}
+
+function drawScorePopups() {
+  scorePopups.forEach(p => {
+    fxCtx.save();
+    fxCtx.globalAlpha = p.alpha;
+    fxCtx.font = 'bold 22px Courier New';
+    fxCtx.textAlign = 'center';
+    fxCtx.fillStyle = p.color;
+    fxCtx.shadowColor = p.color;
+    fxCtx.shadowBlur = 12;
+    fxCtx.fillText(p.label, p.x, p.y);
+    fxCtx.restore();
+  });
+}
+
+/* ───────────── game state ───────────── */
+let board, piece, nextPiece, score, level, lines;
+let gameOver, paused, animId, dropInterval, lastTime;
+
+function createBoard() {
+  return Array.from({length: ROWS}, () => Array(COLS).fill(0));
+}
+
+function randomPiece() {
+  const id = Math.floor(Math.random() * 7) + 1;
+  const shape = SHAPES[id].map(r => [...r]);
+  return { id, shape, x: Math.floor((COLS - shape[0].length) / 2), y: 0 };
+}
+
+function rotate(shape) {
+  const n = shape.length, m = shape[0].length;
+  const result = Array.from({length: m}, () => Array(n).fill(0));
+  for (let r = 0; r < n; r++)
+    for (let c = 0; c < m; c++)
+      result[c][n - 1 - r] = shape[r][c];
+  return result;
+}
+
+function isValid(p, b) {
+  for (let r = 0; r < p.shape.length; r++)
+    for (let c = 0; c < p.shape[r].length; c++)
+      if (p.shape[r][c]) {
+        const nx = p.x + c, ny = p.y + r;
+        if (nx < 0 || nx >= COLS || ny >= ROWS) return false;
+        if (ny >= 0 && b[ny][nx]) return false;
+      }
+  return true;
+}
+
+function merge(p, b) {
+  p.shape.forEach((row, r) =>
+    row.forEach((v, c) => { if (v) b[p.y + r][p.x + c] = v; })
+  );
+}
+
+function clearLines() {
+  // Find which rows are full (before splicing)
+  const clearedRows = [];
+  for (let r = 0; r < ROWS; r++) {
+    if (board[r].every(v => v !== 0)) clearedRows.push(r);
+  }
+  if (clearedRows.length === 0) return;
+
+  const snapshot = board.map(row => [...row]); // capture colors before removal
+
+  // Remove and prepend empty rows
+  clearedRows.slice().reverse().forEach(r => {
+    board.splice(r, 1);
+    board.unshift(Array(COLS).fill(0));
+  });
+
+  const n = clearedRows.length;
+  const pts = [0, 100, 300, 500, 800];
+  const gained = (pts[n] || 800) * level;
+  score += gained;
+  lines += n;
+  level = Math.floor(lines / 10) + 1;
+  dropInterval = Math.max(100, 1000 - (level - 1) * 90);
+  updateUI();
+
+  // FX
+  triggerFlash(clearedRows);
+  spawnParticles(clearedRows, snapshot);
+  spawnScorePopup(gained, n);
+  SFX.clear(n);
+}
+
+function updateUI() {
+  document.getElementById('score').textContent = score;
+  document.getElementById('level').textContent = level;
+  document.getElementById('lines').textContent = lines;
+}
+
+/* ───────────── drawing ───────────── */
+function drawBlock(context, x, y, colorId, size = BLOCK) {
+  const color = COLORS[colorId];
+  context.fillStyle = color;
+  context.fillRect(x * size + 1, y * size + 1, size - 2, size - 2);
+  context.fillStyle = 'rgba(255,255,255,0.18)';
+  context.fillRect(x * size + 2, y * size + 2, size - 4, 4);
+}
+
+function drawGhost() {
+  const ghost = {...piece, shape: piece.shape.map(r => [...r])};
+  while (isValid({...ghost, y: ghost.y + 1}, board)) ghost.y++;
+  ghost.shape.forEach((row, r) =>
+    row.forEach((v, c) => {
+      if (v) {
+        ctx.strokeStyle = COLORS[v];
+        ctx.lineWidth = 1;
+        ctx.strokeRect(
+          (ghost.x + c) * BLOCK + 2, (ghost.y + r) * BLOCK + 2,
+          BLOCK - 4, BLOCK - 4
+        );
+      }
+    })
+  );
+}
+
+function draw() {
+  // background
+  ctx.fillStyle = '#0d0d1a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // grid
+  ctx.strokeStyle = '#1a1a30';
+  ctx.lineWidth = 0.5;
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      ctx.strokeRect(c * BLOCK, r * BLOCK, BLOCK, BLOCK);
+
+  // board cells
+  board.forEach((row, r) =>
+    row.forEach((v, c) => { if (v) drawBlock(ctx, c, r, v); })
+  );
+
+  // ghost + active piece
+  if (piece) { drawGhost(); }
+  if (piece) {
+    piece.shape.forEach((row, r) =>
+      row.forEach((v, c) => { if (v) drawBlock(ctx, piece.x + c, piece.y + r, v); })
+    );
+  }
+
+  // next piece panel
+  nextCtx.fillStyle = '#0d0d1a';
+  nextCtx.fillRect(0, 0, 96, 96);
+  if (nextPiece) {
+    const s = nextPiece.shape;
+    const size = 20;
+    const ox = Math.floor((96 - s[0].length * size) / 2);
+    const oy = Math.floor((96 - s.length * size) / 2);
+    s.forEach((row, r) =>
+      row.forEach((v, c) => {
+        if (v) {
+          nextCtx.fillStyle = COLORS[v];
+          nextCtx.fillRect(ox + c * size + 1, oy + r * size + 1, size - 2, size - 2);
+          nextCtx.fillStyle = 'rgba(255,255,255,0.18)';
+          nextCtx.fillRect(ox + c * size + 2, oy + r * size + 2, size - 4, 4);
+        }
+      })
+    );
+  }
+
+  // fx overlay
+  fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+  drawFlash();
+  updateParticles(); drawParticles();
+  updateScorePopups(); drawScorePopups();
+}
+
+/* ───────────── piece logic ───────────── */
+function spawnPiece() {
+  piece = nextPiece || randomPiece();
+  nextPiece = randomPiece();
+  if (!isValid(piece, board)) endGame();
+}
+
+function drop() {
+  if (paused || gameOver) return;
+  const moved = {...piece, y: piece.y + 1};
+  if (isValid(moved, board)) {
+    piece = moved;
+  } else {
+    merge(piece, board);
+    SFX.land();
+    clearLines();
+    spawnPiece();
+  }
+}
+
+function hardDrop() {
+  while (isValid({...piece, y: piece.y + 1}, board)) piece.y++;
+  merge(piece, board);
+  score += 2;
+  SFX.drop();
+  clearLines();
+  spawnPiece();
+  updateUI();
+}
+
+/* ───────────── game loop ───────────── */
+function gameLoop(ts) {
+  if (!lastTime) lastTime = ts;
+  const dt = ts - lastTime;
+  if (dt >= dropInterval) { drop(); lastTime = ts; }
+  draw();
+  if (!gameOver) animId = requestAnimationFrame(gameLoop);
+}
+
+function startGame() {
+  ensureAudio();
+  board = createBoard();
+  score = 0; level = 1; lines = 0;
+  dropInterval = 1000;
+  gameOver = false; paused = false;
+  lastTime = 0;
+  piece = null;
+  nextPiece = randomPiece();
+  particles = []; scorePopups = []; flashTimer = 0; flashRows = [];
+  spawnPiece();
+  updateUI();
+  cancelAnimationFrame(animId);
+  animId = requestAnimationFrame(gameLoop);
+  document.getElementById('overlay').style.display = 'none';
+}
+
+function endGame() {
+  gameOver = true;
+  SFX.gameOver();
+  const overlay = document.getElementById('overlay');
+  overlay.querySelector('h2').textContent = '게임 오버';
+  overlay.querySelector('p').textContent = `최종 점수: ${score}`;
+  overlay.querySelector('button').textContent = '다시하기';
+  overlay.style.display = 'flex';
+}
+
+/* ───────────── input ───────────── */
+document.getElementById('start-btn').addEventListener('click', startGame);
+
+document.addEventListener('keydown', e => {
+  if (gameOver) return;
+
+  if (e.key === 'p' || e.key === 'P') {
+    paused = !paused;
+    if (!paused) { lastTime = 0; animId = requestAnimationFrame(gameLoop); }
+    return;
+  }
+  if (paused) return;
+
+  switch (e.key) {
+    case 'ArrowLeft': {
+      const m = {...piece, x: piece.x - 1};
+      if (isValid(m, board)) { piece = m; SFX.move(); }
+      break;
+    }
+    case 'ArrowRight': {
+      const m = {...piece, x: piece.x + 1};
+      if (isValid(m, board)) { piece = m; SFX.move(); }
+      break;
+    }
+    case 'ArrowDown':
+      e.preventDefault();
+      drop();
+      score++;
+      updateUI();
+      lastTime = performance.now();
+      break;
+    case 'ArrowUp': {
+      e.preventDefault();
+      const rotated = rotate(piece.shape);
+      const np = {...piece, shape: rotated};
+      if (!isValid(np, board)) {
+        np.x--;
+        if (!isValid(np, board)) { np.x += 2; }
+        if (!isValid(np, board)) { np.x--; break; }
+      }
+      piece = np;
+      SFX.rotate();
+      break;
+    }
+    case ' ':
+      e.preventDefault();
+      hardDrop();
+      break;
+  }
+  draw();
+});
+</script>
+</body>
+</html>
